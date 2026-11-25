@@ -63,6 +63,7 @@ test = [
     "code-annotations",
     "ddt",
     "django-mock-queries",
+    "openedx-core",
     "pytest-cov",
     "pytest-django",
     "responses",

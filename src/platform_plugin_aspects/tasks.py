@@ -9,7 +9,7 @@ from celery import shared_task
 from edx_django_utils.monitoring import set_code_owner_attribute
 from opaque_keys.edx.keys import CourseKey
 
-from platform_plugin_aspects.sinks import CourseOverviewSink
+from platform_plugin_aspects.sinks import CompetencyCriterionSink, CourseOverviewSink
 from platform_plugin_aspects.utils import get_ccx_courses
 
 log = logging.getLogger(__name__)
@@ -62,3 +62,25 @@ def dump_data_to_clickhouse(
         return "Dumped"
 
     return "Disabled"
+
+
+@shared_task
+@set_code_owner_attribute
+def dump_competency_rule_profile_criteria_to_clickhouse(
+    rule_profile_id, connection_overrides=None
+):
+    """
+    Re-dump every competency criterion that uses a rule profile, in batched inserts.
+
+    Arguments:
+        rule_profile_id: id of the CompetencyRuleProfile whose criteria are dumped
+        connection_overrides (dict):  overrides to ClickHouse connection
+    """
+    if not CompetencyCriterionSink.is_enabled():
+        return "Disabled"
+
+    sink = CompetencyCriterionSink(
+        connection_overrides=connection_overrides, log=celery_log
+    )
+    sink.dump_rule_profile_criteria(rule_profile_id)
+    return "Dumped"

@@ -113,20 +113,35 @@ class TestModelBaseSink(TestCase):
             items_id, many=many, initial=None
         )
         self.child_sink.send_item_and_log.assert_called_once_with(
-            items_id, self.child_sink.serialize_item.return_value, many
+            self.child_sink.serialize_item.return_value, many
         )
 
     def test_send_item_and_log(self):
         """
         Test that send_item is called correctly.
         """
-        item = Mock(id=1)
         self.child_sink.send_item = Mock()
         serialized_item = {"dump_id": 1, "time_last_dumped": "2020-01-01 00:00:00"}
 
-        self.child_sink.send_item_and_log(item.id, serialized_item, many=False)
+        self.child_sink.send_item_and_log(serialized_item, many=False)
 
         self.child_sink.send_item.assert_called_once_with(serialized_item, many=False)
+
+    @ddt.data(
+        ({"id": 7}, False, "Child Model 7 "),
+        ([{"id": 1}, {"id": 2}, {"id": 3}], True, "Child Model 1..3 "),
+    )
+    @ddt.unpack
+    def test_send_item_and_log_error_names_the_keys(self, serialized, many, expected):
+        """
+        Test a failed send logs the row's key, or a batch's first and last keys, and re-raises.
+        """
+        self.child_sink.send_item = Mock(side_effect=ValueError)
+
+        with self.assertLogs(level="ERROR") as logs, self.assertRaises(ValueError):
+            self.child_sink.send_item_and_log(serialized, many=many)
+
+        self.assertIn(f"Error trying to dump {expected}to ClickHouse!", logs.output[0])
 
     def test_serialize_item(self):
         """

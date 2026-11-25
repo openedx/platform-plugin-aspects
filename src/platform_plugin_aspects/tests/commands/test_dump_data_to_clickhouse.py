@@ -101,7 +101,7 @@ class DummySink(ModelBaseSink):
     def should_dump_item(self, unique_key):
         return unique_key.pk != 1, "No reason"
 
-    def send_item_and_log(self, item_id, serialized_item, many):
+    def send_item_and_log(self, serialized_item, many):
         pass
 
     def get_object(self, item_id):
