@@ -189,10 +189,19 @@ class CourseOverviewSerializer(BaseSinkSerializer, serializers.ModelSerializer):
 
 
 class CourseEnrollmentSerializer(BaseSinkSerializer, serializers.ModelSerializer):
-    """Serializer for the Course Enrollment model."""
+    """
+    Serializer for the Course Enrollment model.
+
+    Learners are identified only by their xAPI ``actor_id``, so the table holds no PII,
+    is written whatever ``ASPECTS_ENABLE_PII`` says, and joins the xAPI tables and the
+    other learner sinks. The ``username`` and ``user_id`` columns were removed as a
+    privacy fix: https://github.com/openedx/tutor-contrib-aspects/issues/1403
+
+    Sink inserts are positional CSV, so the field order is the ClickHouse column order.
+    """
 
     course_key = serializers.SerializerMethodField()
-    username = serializers.CharField(source="user.username")
+    actor_id = serializers.SerializerMethodField()
 
     class Meta:
         """Meta class for the CourseEnrollmentSerializer"""
@@ -204,15 +213,18 @@ class CourseEnrollmentSerializer(BaseSinkSerializer, serializers.ModelSerializer
             "created",
             "is_active",
             "mode",
-            "username",
-            "user_id",
             "dump_id",
             "time_last_dumped",
+            "actor_id",
         ]
 
     def get_course_key(self, obj):
         """Return the course key as a string."""
         return str(obj.course_id)
+
+    def get_actor_id(self, instance):
+        """Return the learner's xAPI actor id."""
+        return get_or_create_xapi_actor_id(instance.user)
 
 
 class CatalogPathwaySerializer(BaseSinkSerializer, serializers.ModelSerializer):
