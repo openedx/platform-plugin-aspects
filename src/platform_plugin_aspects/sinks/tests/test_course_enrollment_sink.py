@@ -18,3 +18,12 @@ def test_get_queryset(mock_get_queryset):
 
     mock_get_queryset.assert_called_once_with(None)
     mock_get_queryset.return_value.select_related.assert_called_once_with("user")
+
+def test_bulk_insert_params():
+    """
+    Test that inserts parse time_last_dumped's UTC offset into the DateTime64 column.
+    """
+    assert (
+        CourseEnrollmentSink.CLICKHOUSE_BULK_INSERT_PARAMS["date_time_input_format"]
+        == "best_effort"
+    )
