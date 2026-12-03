@@ -105,8 +105,8 @@ The receivers write these rows:
    * - User retired (``USER_RETIRE_LMS_MISC``)
      - ``delete`` of the user in the user retirement data sink.
 
-Because a turned-off sink writes nothing, turning off the learner profile and external identifier sinks keeps
-personal information out of the outbox.
+Because a turned-off sink writes nothing, turning off the learner profile and external identifier sinks stops
+them from writing outbox rows.
 
 Switching each sink to the outbox
 =================================
@@ -156,7 +156,11 @@ Some sinks keep their own way of sending, behind the same outbox rows:
 * **User retirement.** A ``delete`` row of the user retirement sink keeps deleting the user's rows from every table
   in the personal information list (``EVENT_SINK_CLICKHOUSE_PII_MODELS``), with one query per table for the whole
   batch. Retirement rows are processed after the other sinks in each run, so a pending learner profile or external
-  identifier change cannot send the user's personal information again after it was deleted.
+  identifier change cannot send the user's personal information again after it was deleted. Rows that are sent
+  outside that order (a row that failed before the retirement and is retried later, the ``--sink`` option or the
+  admin's **Send now**) are covered by a check in the send function: before sending a learner profile or external
+  identifier row, it checks whether the platform already retired the user, and if so it deletes the row from the
+  outbox without sending it.
 
 Failures stay in the outbox, so nothing is lost and operators can see what is stuck and why:
 
