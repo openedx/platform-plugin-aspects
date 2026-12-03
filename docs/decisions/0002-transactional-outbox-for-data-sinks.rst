@@ -77,8 +77,26 @@ Every receiver keeps listening to the signal it uses today, and follows the same
 #. If the data sink is not enabled (``is_enabled()``), it does nothing: no outbox row and no task.
 #. If the sink is enabled and uses the outbox, it writes the outbox row directly, without
    ``transaction.on_commit``, so the row is part of the same transaction as the change. A rollback removes both,
-   and a commit persists both. The accepted cost is that a failure of the outbox insert fails the request.
-#. Otherwise it queues the Celery task exactly as today.
+   and a commit persists both.
+#. Otherwise, while the outbox is not yet the default (see "Switching each sink to the outbox"), it queues the
+   Celery task exactly as today.
+
+The outbox insert runs inside a savepoint (a nested ``transaction.atomic()``). If it fails, only the savepoint is
+rolled back, the error is logged and the user's request continues; that change is not recorded, as happens today
+when queuing the Celery task fails. A deadlock is the exception: InnoDB rolls back the whole transaction, so the
+request fails. The receivers only insert into the outbox and the command deletes by primary key, so deadlocks there
+are expected to be rare.
+
+Course publishes and user retirements are covered too, because both are backed by MySQL:
+
+* **Course publish:** the content lives in the modulestore, but the pointer to the published version lives in MySQL
+  (``SplitModulestoreCourseIndex.published_version``) and is saved before ``COURSE_PUBLISHED`` is sent, on the same
+  database connection the receiver uses. It is either already committed when the signal arrives (the Studio xblock
+  handler runs in autocommit) or part of the same transaction as the outbox row (paths under ``ATOMIC_REQUESTS``).
+  ``COURSE_PUBLISHED`` is sent with ``send_robust``, so any error that escapes the receiver is only logged by the
+  platform.
+* **User retirement:** ``USER_RETIRE_LMS_MISC`` is sent inside the retirement request's ``ATOMIC_REQUESTS``
+  transaction, so the outbox row commits with the retirement changes.
 
 The receivers write these rows:
 
@@ -143,6 +161,12 @@ One send function, shared by the management command and the Django admin, proces
 * On success it deletes exactly the outbox row ids that were read and confirmed, never a range such as
   ``id <= max``, so a row committed late by a concurrent transaction is never deleted without being sent.
 
+Serialization happens here, outside any user transaction, never in the request. Its queries run in autocommit, and
+plain ``SELECT`` queries take no locks in InnoDB. The only write is the ``get_or_create`` of a learner's missing xAPI
+identifier (``ExternalId``), a short row lock that the Celery task already takes today. The delete of the sent rows
+is a separate statement, by primary key, so it only locks those rows and does not block the receivers, which insert
+new rows with new ids.
+
 The generic send path only sends the current state of ``upsert`` records. ``delete`` rows are sent only by the sinks
 below, which define what a deletion means for them; a sink that starts writing ``delete`` rows has to define it too.
 
@@ -181,7 +205,9 @@ A new ``drain_outbox_to_clickhouse`` management command is a thin layer over the
 rows once and exits; it has no loop mode. Its options are ``--batch_size`` (default 1000) and ``--sink`` (one data
 sink; all of them by default). It exits with an error when ClickHouse fails, so the scheduler can report it.
 
-The command assumes a single running instance. Concurrent instances may send the same rows twice.
+The command assumes a single running instance. Concurrent instances may send the same rows twice. The admin's
+**Send now** can overlap with a running command in the same way; the rows sent twice carry the same state and
+``time_last_dumped``, so the reports do not change.
 
 Running the command periodically is the job of the infrastructure, provided by tutor-contrib-aspects:
 
@@ -225,8 +251,16 @@ Consequences
   kept, including the creation of the learner's xAPI identifier. The ClickHouse tables, dbt models and Superset
   reports do not change.
 * The current deletion of retired users' personal information is kept.
-* Every signal receiver changes, and a migration adds the outbox table. A failure of the outbox insert fails the
-  user's request.
+* Every signal receiver changes, and a migration adds the outbox table. A failure of the outbox insert is logged and
+  does not fail the user's request, but that change is not recorded; a deadlock still fails the request.
+* The outbox is a high-churn table, a known weak spot of InnoDB (purge lag and fragmentation). It is a single table
+  shared by every data sink, so a new sink adds volume but no new table to tune. The command deletes by primary key
+  in batches, and operators should monitor the table size and the InnoDB history list length.
+* The outbox inserts and deletes run on the primary database, like every sink query today. Reading from a replica
+  would not work as is, because the serializer's ``get_or_create`` of the xAPI identifier has to read and write on
+  the primary, so it would need per-query routing.
+* The total amount of data read from MySQL stays about the same, but bursts such as a batch enrollment are absorbed
+  by the outbox and read in fixed-size batches by a single process, instead of one parallel task per change.
 * A new process runs with the platform image. It loads the whole platform code, like the ``aspects-consumer``
   service, which matters for small installations, and tutor-contrib-aspects has to add its Compose service and its
   first Kubernetes CronJob.
@@ -237,27 +271,24 @@ Consequences
 * Follow-up work, not part of this decision: a maximum number of attempts or a dead-letter table, locking so that
   several instances of the command can run at once (for example ``SELECT ... FOR UPDATE SKIP LOCKED``), and the
   waffle flag control.
-* These existing problems are not solved by this decision and have to be handled separately:
-
-  * Changes made without a platform signal, such as bulk updates or a username change, are still not sent.
-  * Records that include data copied from another table, such as the username and email in the learner profile, are
-    not sent again when only that other table changes.
-  * A tag removed from a course stays in ClickHouse.
-  * Content deleted from a course is not marked as deleted; the reports only leave it out because it is missing
-    from the latest publish.
-  * The username of a retired user remains in the enrollment rows.
+* This decision only changes how the data is delivered to ClickHouse, not what is sent. No deletes are replicated
+  to ClickHouse besides the ones that exist today: the deletion of retired users' personal information, and the
+  pathway tombstone, which is a new row with ``is_deleted = 1``.
 
 Rejected Alternatives
 *********************
 
 **Copy the platform tables with a log-based change data capture (CDC) tool**, such as PeerDB, Altinity Sink
 Connector or mysql_ch_replicator, and turn the copies into the current analytics rows with SQL inside ClickHouse.
-It would capture every change, including those made without a platform signal. It was rejected because:
+It would capture every change, including those made without a platform signal, and it has less impact on the LMS
+database, since it reads the binlog instead of writing or querying tables in the request path. It was rejected
+because of the data it cannot produce:
 
+* It cannot produce the course content: the course blocks live in the modulestore's Mongo structures, not in MySQL
+  tables, so the task per course publish would stay.
+* It can only copy what is already stored, so it cannot create the learner's xAPI identifier when it is missing.
 * The current serializers (tag lineage, taxonomy type, values taken from other tables) would have to be rewritten as
-  SQL with no guarantee of identical rows, and SQL cannot create the learner's xAPI identifier. The backfill would
-  have to be rebuilt the same way.
-* It cannot produce the course content, so the task per course publish would stay.
+  SQL with no guarantee of identical rows. The backfill would have to be rebuilt the same way.
 * If the tool or ClickHouse stops for longer than the binlog is kept (3 days in Tutor), the copy needs a full resync.
 * It adds a new service to install, monitor and update (PeerDB's official Docker Compose has 11 services), may
   require MySQL settings that are not the defaults (PeerDB requires ``binlog_row_metadata=FULL``), and copies
