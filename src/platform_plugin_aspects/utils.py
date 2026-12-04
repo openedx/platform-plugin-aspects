@@ -8,6 +8,7 @@ import copy
 import logging
 import os
 import uuid
+from functools import lru_cache
 from importlib import import_module
 from urllib.parse import urljoin
 
@@ -329,6 +330,46 @@ def get_tags_for_block(usage_key) -> set:
     return list(serialized_tags)
 
 
+def _get_external_id_model():
+    """
+    Return the ExternalId model.
+
+    Raises ValueError if it is missing.
+    """
+    ExternalId = get_model("external_id")
+    if not ExternalId:
+        raise ValueError("The ExternalId model could not be loaded.")
+    return ExternalId
+
+
+@lru_cache(maxsize=1)
+def get_xapi_external_id_type_id():
+    """
+    Return the primary key of the "xapi" ExternalIdType.
+
+    Cached for the life of the process: the type is created once by an
+    edx-platform migration and never changes, so this saves a query on every
+    actor id lookup. A missing type raises instead of being cached, so it is
+    looked up again once it exists.
+
+    Raises ValueError if the ExternalId model or the "xapi" ExternalIdType is missing.
+    """
+    # ExternalIdType has no get_model setting, so reach it through the foreign key.
+    ExternalIdType = (
+        _get_external_id_model()._meta.get_field("external_id_type").related_model
+    )
+    type_id = (
+        ExternalIdType.objects.filter(name=XAPI_EXTERNAL_ID_TYPE)
+        .values_list("id", flat=True)
+        .first()
+    )
+    if type_id is None:
+        raise ValueError(
+            f"The '{XAPI_EXTERNAL_ID_TYPE}' ExternalIdType does not exist."
+        )
+    return type_id
+
+
 def get_or_create_xapi_actor_id(user):
     """
     Return the learner's xAPI actor id, creating it if the learner has none yet.
@@ -338,17 +379,78 @@ def get_or_create_xapi_actor_id(user):
     xAPI tables and hold no PII. Creating the ExternalId fires its post_save,
     which queues an ExternalIdSink dump.
 
+    Same result as ExternalId.add_new_user_id, but with the type id cached, so
+    an existing actor id costs one query instead of two.
+
     Raises ValueError if the ExternalId model or the "xapi" ExternalIdType is missing.
     """
-    ExternalId = get_model("external_id")
-    if not ExternalId:
-        raise ValueError("The ExternalId model could not be loaded.")
-    external_id, _ = ExternalId.add_new_user_id(user, XAPI_EXTERNAL_ID_TYPE)
-    if not external_id:
-        raise ValueError(
-            f"The '{XAPI_EXTERNAL_ID_TYPE}' ExternalIdType does not exist."
-        )
+    ExternalId = _get_external_id_model()
+    external_id, _ = ExternalId.objects.get_or_create(
+        user=user,
+        external_id_type_id=get_xapi_external_id_type_id(),
+    )
     return str(external_id.external_user_id)
+
+
+def get_xapi_actor_ids(user_ids):
+    """
+    Return ``{user_id: actor_id}`` for the learners that already have an xAPI actor id.
+
+    One query for a whole batch, for bulk dumps. Learners without an actor id yet are
+    left out: create_xapi_actor_ids creates theirs.
+
+    Raises ValueError if the ExternalId model or the "xapi" ExternalIdType is missing.
+    """
+    rows = (
+        _get_external_id_model()
+        .objects.filter(
+            user_id__in=set(user_ids),
+            external_id_type_id=get_xapi_external_id_type_id(),
+        )
+        .values_list("user_id", "external_user_id")
+    )
+    return {user_id: str(external_user_id) for user_id, external_user_id in rows}
+
+
+def create_xapi_actor_ids(user_ids):
+    """
+    Create xAPI actor ids for learners that have none, in one insert, and return them.
+
+    For bulk dumps, where creating them one by one with get_or_create_xapi_actor_id
+    costs several queries and a queued ExternalIdSink dump per learner. bulk_create
+    sends no post_save, so the caller must dump the returned ExternalIds itself.
+
+    A learner who got an actor id from another process in the meantime is skipped
+    (the unique user/type pair makes the insert ignore that row) and left out of the
+    result. Returns ExternalIds with their user and type loaded, as ExternalIdSink
+    serializes them.
+
+    Raises ValueError if the ExternalId model or the "xapi" ExternalIdType is missing.
+    """
+    new_actor_ids = {user_id: uuid.uuid4() for user_id in set(user_ids)}
+    if not new_actor_ids:
+        return []
+    ExternalId = _get_external_id_model()
+    type_id = get_xapi_external_id_type_id()
+    ExternalId.objects.bulk_create(
+        [
+            ExternalId(
+                user_id=user_id,
+                external_id_type_id=type_id,
+                external_user_id=actor_id,
+            )
+            for user_id, actor_id in new_actor_ids.items()
+        ],
+        ignore_conflicts=True,
+    )
+    # On MySQL bulk_create sets no primary keys, and the ignored rows were never
+    # inserted. Read back by the UUIDs generated here: that keeps only this call's
+    # rows, and loads the user and type ExternalIdSink serializes.
+    return list(
+        ExternalId.objects.filter(
+            external_user_id__in=new_actor_ids.values()
+        ).select_related("user", "external_id_type")
+    )
 
 
 def get_user_dashboard_locale(user):
