@@ -39,6 +39,12 @@ Below are the existing sink names and their corresponding object names (as neede
   Object name: ``course_enrollment``. Its ``username`` and ``user_id`` columns were removed
   because they were written whatever the PII setting said
   (`tutor-contrib-aspects#1403 <https://github.com/openedx/tutor-contrib-aspects/issues/1403>`_).
+  Dumping an enrollment also creates the learner's xAPI ``ExternalId`` in the LMS database when
+  there is none yet, and sends it to ClickHouse through ``ExternalIdSink`` if that sink is enabled:
+  a single-row dump through the ``ExternalId`` ``post_save``, a bulk dump in one batched insert.
+  If that batched insert fails, the enrollment dump stops and logs a
+  ``dump_data_to_clickhouse --object external_id --force --ids ...`` command. Run it to send the
+  missing rows: re-running the enrollment dump won't, because the ids now exist in the LMS.
 - ``CatalogPathwaySink`` - Listens for the ``post_save`` Django signal on the openedx-core
   ``CatalogPathway`` model. Object name: ``catalog_pathway``
 - ``CatalogPathwayTombstoneSink`` - Listens for the ``post_delete`` Django signal on the
@@ -60,10 +66,14 @@ The competency sinks need an openedx-core with competency-based education (the
 taxonomy's ``taxonomy_type`` as ``tags``. Their ``EVENT_SINK_CLICKHOUSE_MODEL_CONFIG`` keys are
 ``student_competency_status``, ``student_competency_course_status`` and ``competency_taxonomy``.
 
-Apply the matching tutor-contrib-aspects ClickHouse migrations before upgrading to a version that
-changes sink columns, such as ``taxonomy_type`` on ``taxonomy`` or the rebuilt ``course_enrollment``
-table. Sink inserts are positional CSV and tolerate one bad row, so a single-row dump against the
-old schema is dropped without an error.
+Apply the matching tutor-contrib-aspects ClickHouse migrations together with the plugin version
+that changes sink columns, such as ``taxonomy_type`` on ``taxonomy`` or the rebuilt
+``course_enrollment`` table. Sink inserts are positional CSV and tolerate one bad row, so while the
+plugin and the schema don't match, in either order, single-row dumps are dropped without an error.
+Once both are upgraded, backfill the rows dropped in between. For ``course_enrollment`` this is
+required, as the rebuilt table starts empty::
+
+    dump_data_to_clickhouse --object course_enrollment --force
 
 Commands
 ========

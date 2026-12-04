@@ -223,8 +223,15 @@ class CourseEnrollmentSerializer(BaseSinkSerializer, serializers.ModelSerializer
         return str(obj.course_id)
 
     def get_actor_id(self, instance):
-        """Return the learner's xAPI actor id."""
-        return get_or_create_xapi_actor_id(instance.user)
+        """
+        Return the learner's xAPI actor id.
+
+        A bulk dump passes the whole batch's actor ids, created ones included, in the
+        ``xapi_actor_ids`` context. The fallback query runs for a single-row (signal)
+        dump, or for a learner whose id another process created during the batch.
+        """
+        actor_id = self.context.get("xapi_actor_ids", {}).get(instance.user_id)
+        return actor_id or get_or_create_xapi_actor_id(instance.user)
 
 
 class CatalogPathwaySerializer(BaseSinkSerializer, serializers.ModelSerializer):
