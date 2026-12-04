@@ -7,6 +7,7 @@ from django.test import TestCase
 from platform_plugin_aspects.sinks.serializers import (
     BaseSinkSerializer,
     CatalogPathwaySerializer,
+    CourseEnrollmentSerializer,
     CourseOverviewSerializer,
     DateTimeJSONEncoder,
     PathwayEnrollmentSerializer,
@@ -114,6 +115,76 @@ class TestCatalogPathwaySerializer(TestCase):
 
         self.assertEqual(serializer.get_is_deleted(Mock()), 0)
         self.assertEqual(CatalogPathwaySerializer.Meta.fields[-1], "is_deleted")
+
+
+class TestCourseEnrollmentSerializer(TestCase):
+    """
+    Test CourseEnrollmentSerializer
+    """
+
+    def test_fields(self):
+        """
+        Test the exact field order: sink inserts are positional, so it is the ClickHouse column order.
+
+        No username or user_id: the table holds no PII.
+        """
+        assert CourseEnrollmentSerializer.Meta.fields == [
+            "id",
+            "course_key",
+            "created",
+            "is_active",
+            "mode",
+            "dump_id",
+            "time_last_dumped",
+            "actor_id",
+        ]
+
+    @patch("platform_plugin_aspects.sinks.serializers.get_or_create_xapi_actor_id")
+    def test_get_actor_id(self, mock_get_or_create_xapi_actor_id):
+        """
+        Test that the learner's xAPI actor id is serialized, created when there is no prefetched one.
+        """
+        mock_get_or_create_xapi_actor_id.return_value = (
+            "29e5b22b-b457-49fa-9633-6c0123305d18"
+        )
+        enrollment = Mock(user_id=7)
+
+        actor_id = CourseEnrollmentSerializer().get_actor_id(enrollment)
+
+        assert actor_id == "29e5b22b-b457-49fa-9633-6c0123305d18"
+        mock_get_or_create_xapi_actor_id.assert_called_once_with(enrollment.user)
+
+    @patch("platform_plugin_aspects.sinks.serializers.get_or_create_xapi_actor_id")
+    def test_get_actor_id_prefetched(self, mock_get_or_create_xapi_actor_id):
+        """
+        Test that a prefetched actor id is used without a query of its own.
+        """
+        serializer = CourseEnrollmentSerializer(
+            context={"xapi_actor_ids": {7: "29e5b22b-b457-49fa-9633-6c0123305d18"}}
+        )
+
+        actor_id = serializer.get_actor_id(Mock(user_id=7))
+
+        assert actor_id == "29e5b22b-b457-49fa-9633-6c0123305d18"
+        mock_get_or_create_xapi_actor_id.assert_not_called()
+
+    @patch("platform_plugin_aspects.sinks.serializers.get_or_create_xapi_actor_id")
+    def test_get_actor_id_not_prefetched(self, mock_get_or_create_xapi_actor_id):
+        """
+        Test that a learner missing from the prefetched actor ids gets one created.
+        """
+        mock_get_or_create_xapi_actor_id.return_value = (
+            "0a8d5a3c-2b7e-4c1f-9a64-2f0d4c8e1b55"
+        )
+        serializer = CourseEnrollmentSerializer(
+            context={"xapi_actor_ids": {7: "29e5b22b-b457-49fa-9633-6c0123305d18"}}
+        )
+        enrollment = Mock(user_id=8)
+
+        actor_id = serializer.get_actor_id(enrollment)
+
+        assert actor_id == "0a8d5a3c-2b7e-4c1f-9a64-2f0d4c8e1b55"
+        mock_get_or_create_xapi_actor_id.assert_called_once_with(enrollment.user)
 
 
 class TestPathwayEnrollmentSerializer(TestCase):

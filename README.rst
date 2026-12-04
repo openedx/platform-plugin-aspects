@@ -35,7 +35,10 @@ Below are the existing sink names and their corresponding object names (as neede
 - ``UserProfile`` - Listens for the ``post_save`` Django signal on the ``UserProfile``
   model and stores the user profile data in ClickHouse. Object name: ``user_profile``
 - ``CourseEnrollmentSink`` - Listen for the ``ENROLL_STATUS_CHANGE`` event and stores
-  the course enrollment data. Object name: ``course_enrollment``
+  the course enrollment data, identifying the learner only by their xAPI ``actor_id``.
+  Object name: ``course_enrollment``. Its ``username`` and ``user_id`` columns were removed
+  because they were written whatever the PII setting said
+  (`tutor-contrib-aspects#1403 <https://github.com/openedx/tutor-contrib-aspects/issues/1403>`_).
 - ``CatalogPathwaySink`` - Listens for the ``post_save`` Django signal on the openedx-core
   ``CatalogPathway`` model. Object name: ``catalog_pathway``
 - ``CatalogPathwayTombstoneSink`` - Listens for the ``post_delete`` Django signal on the
@@ -58,8 +61,9 @@ taxonomy's ``taxonomy_type`` as ``tags``. Their ``EVENT_SINK_CLICKHOUSE_MODEL_CO
 ``student_competency_status``, ``student_competency_course_status`` and ``competency_taxonomy``.
 
 Apply the matching tutor-contrib-aspects ClickHouse migrations before upgrading to a version that
-adds sink columns, such as ``taxonomy_type`` on ``taxonomy``. Sink inserts are positional CSV and
-tolerate one bad row, so a single-row dump against the old schema is dropped without an error.
+changes sink columns, such as ``taxonomy_type`` on ``taxonomy`` or the rebuilt ``course_enrollment``
+table. Sink inserts are positional CSV and tolerate one bad row, so a single-row dump against the
+old schema is dropped without an error.
 
 Commands
 ========

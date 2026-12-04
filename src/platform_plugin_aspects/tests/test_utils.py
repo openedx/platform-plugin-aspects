@@ -3,6 +3,7 @@ Test utils.
 """
 
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 import pytest
 from django.conf import settings
@@ -11,6 +12,7 @@ from django.test import TestCase
 from requests.exceptions import HTTPError
 
 from platform_plugin_aspects.utils import (
+    create_xapi_actor_ids,
     generate_guest_token,
     generate_superset_context,
     get_ccx_courses,
@@ -19,6 +21,8 @@ from platform_plugin_aspects.utils import (
     get_or_create_xapi_actor_id,
     get_tags_for_block,
     get_user_dashboard_locale,
+    get_xapi_actor_ids,
+    get_xapi_external_id_type_id,
 )
 from test_utils.helpers import course_factory
 
@@ -296,28 +300,149 @@ class TestUtils(TestCase):
         assert get_user_dashboard_locale(user) == "en"
         mock_get_model.assert_called_once()
 
+    @staticmethod
+    def _mock_external_id_model(mock_get_model, type_id=3):
+        """Make get_model("external_id") return an ExternalId whose "xapi" type has type_id."""
+        ExternalId = mock_get_model.return_value
+        ExternalIdType = ExternalId._meta.get_field.return_value.related_model
+        ExternalIdType.objects.filter.return_value.values_list.return_value.first.return_value = (
+            type_id
+        )
+        return ExternalId, ExternalIdType
+
     @patch("platform_plugin_aspects.utils.get_model")
-    def test_get_or_create_xapi_actor_id(self, mock_get_model):
+    def test_get_xapi_external_id_type_id(self, mock_get_model):
+        """Test that the "xapi" type id is looked up once and then cached."""
+        get_xapi_external_id_type_id.cache_clear()
+        self.addCleanup(get_xapi_external_id_type_id.cache_clear)
+        ExternalId, ExternalIdType = self._mock_external_id_model(mock_get_model)
+
+        assert get_xapi_external_id_type_id() == 3
+        assert get_xapi_external_id_type_id() == 3
+
+        ExternalId._meta.get_field.assert_called_once_with("external_id_type")
+        ExternalIdType.objects.filter.assert_called_once_with(name="xapi")
+
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_get_xapi_external_id_type_id_missing_type(self, mock_get_model):
+        """Test that a missing "xapi" type fails loudly and is not cached."""
+        get_xapi_external_id_type_id.cache_clear()
+        self.addCleanup(get_xapi_external_id_type_id.cache_clear)
+        _, ExternalIdType = self._mock_external_id_model(mock_get_model, type_id=None)
+
+        with self.assertRaises(ValueError):
+            get_xapi_external_id_type_id()
+        with self.assertRaises(ValueError):
+            get_xapi_external_id_type_id()
+
+        assert ExternalIdType.objects.filter.call_count == 2
+
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_get_xapi_external_id_type_id_missing_model(self, mock_get_model):
+        """Test that get_xapi_external_id_type_id fails loudly without the ExternalId model."""
+        get_xapi_external_id_type_id.cache_clear()
+        self.addCleanup(get_xapi_external_id_type_id.cache_clear)
+        mock_get_model.return_value = None
+
+        with self.assertRaises(ValueError):
+            get_xapi_external_id_type_id()
+
+    @patch("platform_plugin_aspects.utils.get_xapi_external_id_type_id", return_value=3)
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_get_or_create_xapi_actor_id(self, mock_get_model, _mock_type_id):
         """Test that get_or_create_xapi_actor_id returns the user's xapi ExternalId."""
-        external_id = Mock(external_user_id="29e5b22b-b457-49fa-9633-6c0123305d18")
-        mock_get_model.return_value.add_new_user_id.return_value = (external_id, True)
+        external_id = Mock(
+            external_user_id=UUID("29e5b22b-b457-49fa-9633-6c0123305d18")
+        )
+        ExternalId = mock_get_model.return_value
+        ExternalId.objects.get_or_create.return_value = (external_id, False)
         user = Mock()
 
         assert (
             get_or_create_xapi_actor_id(user) == "29e5b22b-b457-49fa-9633-6c0123305d18"
         )
         mock_get_model.assert_called_once_with("external_id")
-        mock_get_model.return_value.add_new_user_id.assert_called_once_with(
-            user, "xapi"
+        ExternalId.objects.get_or_create.assert_called_once_with(
+            user=user, external_id_type_id=3
         )
 
+    @patch(
+        "platform_plugin_aspects.utils.get_xapi_external_id_type_id",
+        side_effect=ValueError,
+    )
     @patch("platform_plugin_aspects.utils.get_model")
-    def test_get_or_create_xapi_actor_id_missing_type(self, mock_get_model):
+    def test_get_or_create_xapi_actor_id_missing_type(
+        self, mock_get_model, _mock_type_id
+    ):
         """Test that get_or_create_xapi_actor_id fails loudly without the xapi ExternalIdType."""
-        mock_get_model.return_value.add_new_user_id.return_value = (None, False)
-
         with self.assertRaises(ValueError):
             get_or_create_xapi_actor_id(Mock())
+
+        mock_get_model.return_value.objects.get_or_create.assert_not_called()
+
+    @patch("platform_plugin_aspects.utils.get_xapi_external_id_type_id", return_value=3)
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_get_xapi_actor_ids(self, mock_get_model, _mock_type_id):
+        """Test that get_xapi_actor_ids maps user ids to xapi actor ids in one query."""
+        external_ids = mock_get_model.return_value.objects.filter.return_value
+        external_ids.values_list.return_value = [
+            (7, UUID("29e5b22b-b457-49fa-9633-6c0123305d18")),
+        ]
+
+        actor_ids = get_xapi_actor_ids([7, 8, 7])
+
+        assert actor_ids == {7: "29e5b22b-b457-49fa-9633-6c0123305d18"}
+        mock_get_model.assert_called_once_with("external_id")
+        mock_get_model.return_value.objects.filter.assert_called_once_with(
+            user_id__in={7, 8}, external_id_type_id=3
+        )
+        external_ids.values_list.assert_called_once_with("user_id", "external_user_id")
+
+    @patch("platform_plugin_aspects.utils.get_xapi_external_id_type_id", return_value=3)
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_create_xapi_actor_ids(self, mock_get_model, _mock_type_id):
+        """Test that create_xapi_actor_ids inserts all missing ids at once and reads them back."""
+        ExternalId = mock_get_model.return_value
+        created = [Mock(), Mock()]
+        ExternalId.objects.filter.return_value.select_related.return_value = created
+
+        result = create_xapi_actor_ids([7, 8, 7])
+
+        assert result == created
+        ExternalId.objects.bulk_create.assert_called_once()
+        rows = ExternalId.objects.bulk_create.call_args.args[0]
+        assert ExternalId.objects.bulk_create.call_args.kwargs == {
+            "ignore_conflicts": True
+        }
+        assert len(rows) == 2
+        new_ids = [call.kwargs for call in ExternalId.call_args_list]
+        assert {row["user_id"] for row in new_ids} == {7, 8}
+        assert {row["external_id_type_id"] for row in new_ids} == {3}
+        actor_ids = {row["external_user_id"] for row in new_ids}
+        assert len(actor_ids) == 2
+        assert (
+            set(ExternalId.objects.filter.call_args.kwargs["external_user_id__in"])
+            == actor_ids
+        )
+        ExternalId.objects.filter.return_value.select_related.assert_called_once_with(
+            "user", "external_id_type"
+        )
+
+    @patch("platform_plugin_aspects.utils.get_xapi_external_id_type_id", return_value=3)
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_create_xapi_actor_ids_empty(self, mock_get_model, mock_type_id):
+        """Test that create_xapi_actor_ids makes no query for an empty batch."""
+        assert not create_xapi_actor_ids([])
+        mock_get_model.assert_not_called()
+        mock_type_id.assert_not_called()
+
+    @patch("platform_plugin_aspects.utils.get_model")
+    def test_get_xapi_actor_ids_missing_model(self, mock_get_model):
+        """Test that get_xapi_actor_ids fails loudly without the ExternalId model."""
+        mock_get_model.return_value = None
+
+        with self.assertRaises(ValueError):
+            get_xapi_actor_ids([7])
 
     @patch("platform_plugin_aspects.utils.get_model")
     def test_get_or_create_xapi_actor_id_missing_model(self, mock_get_model):

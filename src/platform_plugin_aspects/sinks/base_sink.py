@@ -239,10 +239,26 @@ class ModelBaseSink(BaseSink):
         Serialize the data to be sent to ClickHouse
         """
         Serializer = self.get_serializer()
-        serializer = Serializer(  # pylint: disable=not-callable
-            item, many=many, initial=initial
-        )
+        kwargs = {"many": many, "initial": initial}
+        context = self.get_serializer_context(item, many=many)
+        if context:
+            kwargs["context"] = context
+        serializer = Serializer(item, **kwargs)  # pylint: disable=not-callable
         return serializer.data
+
+    def get_serializer_context(
+        self, item, many=False
+    ):  # pylint: disable=unused-argument
+        """
+        Return the serializer context, such as data prefetched for a whole batch.
+
+        ``item`` is a list of objects when ``many`` is true. Called only by the base
+        ``serialize_item``: a sink that overrides it must call this itself.
+
+        Empty by default. An empty context isn't passed, so sinks that don't override
+        this build their serializer exactly as before.
+        """
+        return {}
 
     def get_serializer(self):
         """
