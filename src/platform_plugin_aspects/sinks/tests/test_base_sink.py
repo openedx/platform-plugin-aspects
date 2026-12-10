@@ -149,6 +149,24 @@ class TestModelBaseSink(TestCase):
             self.child_sink.get_serializer.return_value.return_value.data,
         )
 
+    def test_serialize_item_with_context(self):
+        """
+        Test that a sink's serializer context is passed to the serializer.
+        """
+        items = [Mock(id=1), Mock(id=2)]
+        self.child_sink.get_serializer = Mock()
+        self.child_sink.get_serializer_context = Mock(return_value={"prefetched": 1})
+
+        self.child_sink.serialize_item(items, many=True, initial=None)
+
+        self.child_sink.get_serializer_context.assert_called_once_with(items, many=True)
+        self.child_sink.get_serializer.return_value.assert_called_once_with(
+            items,
+            many=True,
+            initial=None,
+            context={"prefetched": 1},
+        )
+
     @patch("platform_plugin_aspects.sinks.base_sink.io")
     @patch("platform_plugin_aspects.sinks.base_sink.requests")
     @ddt.data(
