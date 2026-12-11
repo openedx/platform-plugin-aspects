@@ -33,7 +33,7 @@ def dump_target_objects_to_clickhouse(
     objects_to_skip=None,
     force=False,
     limit=None,
-    batch_size=1000,
+    batch_size=ModelBaseSink.BULK_DUMP_BATCH_SIZE,
     sleep_time=10,
 ):
     """
@@ -152,7 +152,7 @@ class Command(BaseCommand):
         parser.add_argument(
             "--batch_size",
             type=int,
-            default=10000,
+            default=ModelBaseSink.BULK_DUMP_BATCH_SIZE,
             help="number of objects to dump in a single batch",
         )
         parser.add_argument(

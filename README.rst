@@ -58,13 +58,29 @@ Below are the existing sink names and their corresponding object names (as neede
   openedx-core ``StudentCompetencyCriteriaGroupStatus`` model, course-level groups only (a learner's
   mastery status for one competency in one course run, with the competency and course key). Object name:
   ``student_competency_course_status``
+- ``CompetencyCriterionSink`` - Listens for the ``post_save`` Django signal on the openedx-core
+  ``CompetencyCriterion`` model (one subsection assessed for one competency, archived criteria
+  included), and on ``CompetencyRuleProfile``, which re-dumps every criterion that uses the profile.
+  Each row carries the criterion's effective mastery rule from openedx-core's
+  ``get_effective_competency_rule()``. Object name: ``competency_criterion``
+
+  Known limitation: deletes are not sent. openedx-core deletes only criteria that no learner has
+  progress on, and their last row stays in ClickHouse with ``archived`` 0.
+- ``StudentCompetencyCriterionStatusSink`` - Listens for the ``post_save`` Django signal on the
+  openedx-core ``StudentCompetencyCriterionStatus`` model (a learner's status on one criterion,
+  with the competency, subsection and course key). Object name:
+  ``student_competency_criterion_status``
 - ``UserRetirementSink`` - Listen for the ``USER_RETIRE_LMS_MISC`` Django signal and
   remove the user PII information from ClickHouse. This is a special sink with no assigned object name.
 
 The competency sinks need an openedx-core with competency-based education (the
 ``CompetencyTaxonomy`` model). Without it they stay inactive and ``TaxonomySink`` writes every
 taxonomy's ``taxonomy_type`` as ``tags``. Their ``EVENT_SINK_CLICKHOUSE_MODEL_CONFIG`` keys are
-``student_competency_status``, ``student_competency_course_status`` and ``competency_taxonomy``.
+``student_competency_status``, ``student_competency_course_status``, ``competency_taxonomy``,
+``competency_criterion``, ``competency_rule_profile`` and ``student_competency_criterion_status``.
+``competency_rule_profile`` has no sink of its own: profile saves follow the ``competency_criterion``
+flag. The criterion sink also needs ``get_effective_competency_rule()``, added in openedx-core 1.33.0.
+On an older openedx-core it stays off, even when enabled.
 
 Apply the matching tutor-contrib-aspects ClickHouse migrations together with the plugin version
 that changes sink columns, such as ``taxonomy_type`` on ``taxonomy`` or the rebuilt

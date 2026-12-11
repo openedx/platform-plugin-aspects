@@ -5,6 +5,8 @@ In a real-world use case, apps in this project are installed into other
 Django applications, so these settings will not be used.
 """
 
+from openedx_content.settings_api import openedx_content_backcompat_apps_to_install
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
@@ -29,7 +31,18 @@ INSTALLED_APPS = (
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "platform_plugin_aspects",
+    # openedx-core, so the competency sinks are tested against its real models and API
+    "organizations",
+    "simple_history",
+    "openedx_tagging",
+    "openedx_content",
+    "openedx_catalog",
+    "openedx_learning",
+    *openedx_content_backcompat_apps_to_install(),
 )
+
+# As edx-platform sets it; edx-organizations models rely on it.
+DEFAULT_AUTO_FIELD = "django.db.models.AutoField"
 
 # Disable caching in tests.
 CACHES = {

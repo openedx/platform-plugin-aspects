@@ -122,6 +122,11 @@ class ModelBaseSink(BaseSink):
     This is used to validate and organize the data before writing it to ClickHouse.
     """
 
+    BULK_DUMP_BATCH_SIZE = 10000
+    """
+    int: The default number of rows sent in one ClickHouse insert by a bulk dump.
+    """
+
     nested_sinks = []
     """
     list: A list of nested sink instances that can be used to further process or route the event data.
@@ -178,7 +183,7 @@ class ModelBaseSink(BaseSink):
             self.log.info(
                 f"Now dumping {len(serialized_item)} {self.name} to ClickHouse",
             )
-            self.send_item_and_log(item_id, serialized_item, many)
+            self.send_item_and_log(serialized_item, many)
             self.log.info(
                 f"Completed dumping {len(serialized_item)} {self.name} to ClickHouse"
             )
@@ -194,7 +199,7 @@ class ModelBaseSink(BaseSink):
             self.log.info(
                 f"Now dumping {self.name} {item_id} to ClickHouse",
             )
-            self.send_item_and_log(item_id, serialized_item, many)
+            self.send_item_and_log(serialized_item, many)
             self.log.info(f"Completed dumping {self.name} {item_id} to ClickHouse")
 
             for nested_sink in self._nested_sinks:
@@ -204,18 +209,18 @@ class ModelBaseSink(BaseSink):
                     serialized_item["time_last_dumped"],
                 )
 
-    def send_item_and_log(
-        self,
-        item_id,
-        serialized_item,
-        many,
-    ):
+    def send_item_and_log(self, serialized_item, many):
         """Send the item to clickhouse and log any errors"""
         try:
             self.send_item(serialized_item, many=many)
         except Exception:
+            rows = serialized_item if many else [serialized_item]
+            # The first and last keys of the batch, one key for a single row.
+            keys = dict.fromkeys(
+                str(row.get(self.unique_key)) for row in (rows[0], rows[-1])
+            )
             self.log.exception(
-                f"Error trying to dump {self.name} {str(item_id)} to ClickHouse!",
+                f"Error trying to dump {self.name} {'..'.join(keys)} to ClickHouse!",
             )
             raise
 

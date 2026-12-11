@@ -10,11 +10,13 @@ from opaque_keys import InvalidKeyError
 from platform_plugin_aspects.sinks import (
     CatalogPathwaySink,
     CatalogPathwayTombstoneSink,
+    CompetencyCriterionSink,
     CourseEnrollmentSink,
     ExternalIdSink,
     ObjectTagSink,
     PathwayEnrollmentSink,
     StudentCompetencyCourseStatusSink,
+    StudentCompetencyCriterionStatusSink,
     StudentCompetencyStatusSink,
     TagSink,
     TaxonomySink,
@@ -508,4 +510,92 @@ if _student_competency_course_status:  # pragma: no cover
     post_save.connect(
         on_student_competency_course_status_saved_txn,
         sender=_student_competency_course_status,
+    )
+
+
+def _queue_dump(sink_class, object_id):
+    """Queue a dump of ``object_id`` for ``sink_class``."""
+    # import here, because signal is registered at startup, but items in tasks are not yet able to be loaded
+    from platform_plugin_aspects.tasks import (  # pylint: disable=import-outside-toplevel
+        dump_data_to_clickhouse,
+    )
+
+    dump_data_to_clickhouse.delay(
+        sink_module=sink_class.__module__,
+        sink_name=sink_class.__name__,
+        object_id=str(object_id),
+    )
+
+
+def on_competency_criterion_saved_txn(
+    sender, instance, **kwargs
+):  # pylint: disable=unused-argument
+    """
+    Handle CompetencyCriterion saves by re-dumping the criterion.
+
+    Deferred to the commit, like the learner status sinks, so the dump reads the committed row.
+    If queuing fails, the error is logged and the row needs a backfill.
+    """
+    transaction.on_commit(
+        lambda: _queue_dump(CompetencyCriterionSink, instance.id), robust=True
+    )
+
+
+_competency_criterion = get_model("competency_criterion")
+if _competency_criterion:  # pragma: no cover
+    post_save.connect(on_competency_criterion_saved_txn, sender=_competency_criterion)
+
+
+def on_competency_rule_profile_saved_txn(
+    sender, instance, **kwargs
+):  # pylint: disable=unused-argument
+    """
+    Handle CompetencyRuleProfile saves by re-dumping every criterion that uses the profile.
+
+    The criterion sink stores each criterion's effective rule, so a profile's new rule only
+    reaches ClickHouse through its criteria. Learner rows don't carry the rule and aren't touched.
+    One task dumps all of the profile's criteria in batched inserts: the system default profile
+    can cover most criteria on a site. If the task fails, the criteria not yet sent keep the old
+    rule until a backfill of competency_criterion.
+    """
+    # import here, because signal is registered at startup, but items in tasks are not yet able to be loaded
+    from platform_plugin_aspects.tasks import (  # pylint: disable=import-outside-toplevel
+        dump_competency_rule_profile_criteria_to_clickhouse,
+    )
+
+    transaction.on_commit(
+        lambda: dump_competency_rule_profile_criteria_to_clickhouse.delay(
+            rule_profile_id=instance.id
+        ),
+        robust=True,
+    )
+
+
+_competency_rule_profile = get_model("competency_rule_profile")
+if _competency_rule_profile:  # pragma: no cover
+    post_save.connect(
+        on_competency_rule_profile_saved_txn, sender=_competency_rule_profile
+    )
+
+
+def on_student_competency_criterion_status_saved_txn(
+    sender, instance, **kwargs
+):  # pylint: disable=unused-argument
+    """
+    Handle StudentCompetencyCriterionStatus saves: a learner's status on a criterion was created or raised.
+
+    openedx-core writes these inside the grade's transaction, so the dump waits for the commit.
+    If queuing fails, the error is logged and the row needs a backfill.
+    """
+    transaction.on_commit(
+        lambda: _queue_dump(StudentCompetencyCriterionStatusSink, instance.id),
+        robust=True,
+    )
+
+
+_student_competency_criterion_status = get_model("student_competency_criterion_status")
+if _student_competency_criterion_status:  # pragma: no cover
+    post_save.connect(
+        on_student_competency_criterion_status_saved_txn,
+        sender=_student_competency_criterion_status,
     )
